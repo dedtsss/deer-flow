@@ -33,6 +33,20 @@ class ReauthenticationRequired(SiwcAuthError):
     """The renewable SIWC session cannot be refreshed and needs user consent again."""
 
 
+def _runtime_home() -> Path:
+    """Resolve runtime storage without importing DeerFlow's full config package."""
+    if env_home := os.getenv("DEER_FLOW_HOME"):
+        return Path(env_home).resolve()
+
+    env_root = os.getenv("DEER_FLOW_PROJECT_ROOT")
+    root = Path(env_root).resolve() if env_root else Path.cwd().resolve()
+    if not root.exists():
+        raise ValueError(f"DEER_FLOW_PROJECT_ROOT is set to '{env_root}', but the resolved path '{root}' does not exist.")
+    if not root.is_dir():
+        raise ValueError(f"DEER_FLOW_PROJECT_ROOT is set to '{env_root}', but the resolved path '{root}' is not a directory.")
+    return root / ".deer-flow"
+
+
 def require_direct_use_scope(scopes: str | list[str] | tuple[str, ...] | set[str]) -> frozenset[str]:
     """Parse granted scopes and fail closed unless plan inference is authorized."""
     parsed = frozenset(scopes.split()) if isinstance(scopes, str) else frozenset(scopes)
@@ -119,9 +133,7 @@ class CredentialStore:
     def __init__(self, path: str | os.PathLike[str] | None = None):
         configured_path = os.getenv("DEER_FLOW_SIWC_CREDENTIAL_PATH")
         if path is None and configured_path is None:
-            from deerflow.config.runtime_paths import runtime_home
-
-            configured_path = runtime_home() / "siwc" / "credentials.json"
+            configured_path = _runtime_home() / "siwc" / "credentials.json"
         selected_path = path or configured_path
         self.path = Path(selected_path).expanduser()
         self.host_id_path = self.path.parent / "host_id"
