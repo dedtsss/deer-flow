@@ -6,21 +6,24 @@
 
 Потребуются Python 3.11+ на macOS, Linux или WSL, доступ к подготовленному исходнику и `httpx` с `PyJWT[crypto]`. Локальная команда открывает только официальный `auth.openai.com`; обратный адрес — случайный loopback `http://127.0.0.1:<port>/auth/callback`. Ни пароль, ни код входа, ни токен не вводятся в DeerFlow или чат.
 
-На сервере получите стабильный идентификатор VM:
+После обычного review/deploy подготовьте на Hangar отдельное root-only окружение утилиты. Оно нужно только для официального OAuth обмена и локального импорта; Gateway image и его зависимости эта команда не меняет. Версии взяты из `backend/uv.lock`:
 
 ```sh
-cd /path/to/deer-flow
-export DEER_FLOW_PROJECT_ROOT=/path/to/deer-flow
-export DEER_FLOW_HOME=/path/to/deer-flow/backend/.deer-flow
-PYTHONPATH=backend/packages/harness python -m deerflow.siwc_cli host-id
+cd /opt/deer-flow
+sudo python3 -m venv /opt/deer-flow-siwc-cli-venv
+sudo /opt/deer-flow-siwc-cli-venv/bin/python -m pip install --no-input 'httpx==0.28.1' 'PyJWT[crypto]==2.15.0'
+sudo chmod 0700 /opt/deer-flow-siwc-cli-venv
+sudo env DEER_FLOW_PROJECT_ROOT=/opt/deer-flow DEER_FLOW_HOME=/opt/deer-flow/backend/.deer-flow PYTHONPATH=/opt/deer-flow/backend/packages/harness /opt/deer-flow-siwc-cli-venv/bin/python -m deerflow.siwc_cli host-id
 ```
 
-На личном компьютере из каталога с подготовленным исходником установите зависимости в отдельное виртуальное окружение и выполните вход, подставив только показанный `urn:uuid:...`:
+Храните окружение и SIWC-профиль только на Hangar. На текущем Compose `DEER_FLOW_HOME` указывает на bind mount `/opt/deer-flow/backend/.deer-flow`, а Gateway не задаёт отдельный `user`; перед переносом проверьте, что владелец runtime-каталога совпадает с UID процесса Gateway. Если менялись compose, путь или service user, остановитесь и согласуйте путь/права вместо расширения доступа.
+
+На личном компьютере из каталога с подготовленным исходником установите зависимости изолированно и выполните вход, подставив только показанный `urn:uuid:...`:
 
 ```sh
 python3 -m venv .venv-siwc
 . .venv-siwc/bin/activate
-python -m pip install httpx 'PyJWT[crypto]'
+python -m pip install 'httpx==0.28.1' 'PyJWT[crypto]==2.15.0'
 PYTHONPATH=backend/packages/harness python -m deerflow.siwc_cli login --host-id 'urn:uuid:...'
 ```
 
@@ -28,23 +31,19 @@ PYTHONPATH=backend/packages/harness python -m deerflow.siwc_cli login --host-id 
 
 ## Защищённый перенос на HangarVPS
 
-После входа передайте файл только через SSH непосредственно на Hangar. Не используйте буфер обмена, shell history, обычное вложение или общий каталог. Пример из личного терминала:
+После входа передайте профиль непосредственно из stdin локальной команды в импортёр на Hangar. Так файл не создаётся во временном каталоге сервера. Не используйте буфер обмена, shell history, обычное вложение или общий каталог. Выполните в личном терминале, заменив SSH-адрес на штатный адрес Hangar:
 
 ```sh
-ssh <user>@<vm> 'umask 077; mkdir -p ~/.local/share/deer-flow-siwc; cat > ~/.local/share/deer-flow-siwc/incoming.json' < ~/.local/share/deer-flow-siwc/profile.json
+ssh -T desktopcmd@<hangar-host> 'sudo env DEER_FLOW_PROJECT_ROOT=/opt/deer-flow DEER_FLOW_HOME=/opt/deer-flow/backend/.deer-flow PYTHONPATH=/opt/deer-flow/backend/packages/harness /opt/deer-flow-siwc-cli-venv/bin/python -m deerflow.siwc_cli import -' < ~/.local/share/deer-flow-siwc/profile.json
 ```
 
-Локальный shell передаёт файл через stdin по SSH и не печатает его содержимое. После переноса на сервер:
+Локальный shell передаёт файл через SSH stdin; содержимое не печатается. Импорт повторно проверяет подпись OpenAI, владельца, scope и совпадение host ID. Команда должна завершиться успешно до проверки статуса. Для следующих локальных запросов модели и отзыва выполните на Hangar:
 
 ```sh
-chmod 600 ~/.local/share/deer-flow-siwc/incoming.json
-cd /path/to/deer-flow
-DEER_FLOW_PROJECT_ROOT=/path/to/deer-flow DEER_FLOW_HOME=/path/to/deer-flow/backend/.deer-flow PYTHONPATH=/path/to/deer-flow/backend/packages/harness python -m deerflow.siwc_cli import ~/.local/share/deer-flow-siwc/incoming.json
-rm -f ~/.local/share/deer-flow-siwc/incoming.json
-DEER_FLOW_PROJECT_ROOT=/path/to/deer-flow DEER_FLOW_HOME=/path/to/deer-flow/backend/.deer-flow PYTHONPATH=/path/to/deer-flow/backend/packages/harness python -m deerflow.siwc_cli status
+sudo env DEER_FLOW_PROJECT_ROOT=/opt/deer-flow DEER_FLOW_HOME=/opt/deer-flow/backend/.deer-flow PYTHONPATH=/opt/deer-flow/backend/packages/harness /opt/deer-flow-siwc-cli-venv/bin/python -m deerflow.siwc_cli status
 ```
 
-Импорт повторно проверяет подпись OpenAI, владельца, scope и совпадение host ID. Рабочие credentials хранятся отдельно в runtime directory DeerFlow (`siwc/credentials.json`, каталог `0700`, файл `0600`) и не в конфигурации приложения.
+Рабочие credentials хранятся отдельно в runtime directory DeerFlow (`siwc/credentials.json`, каталог `0700`, файл `0600`) и не в конфигурации приложения. Этот каталог смонтирован в Gateway как `/app/backend/.deer-flow/siwc`.
 
 ## Проверка и отзыв
 
@@ -62,18 +61,14 @@ models:
 Не задавайте API key или `base_url` для этой записи. До сохранения нового профиля модели сохраните копию текущего `config.yaml`; проверьте schema/health и выполните один согласованный smoke test. При сбое верните точную копию.
 
 ```sh
-cd /path/to/deer-flow
-export DEER_FLOW_PROJECT_ROOT=/path/to/deer-flow
-export DEER_FLOW_HOME=/path/to/deer-flow/backend/.deer-flow
-export PYTHONPATH=/path/to/deer-flow/backend/packages/harness
-python -m deerflow.siwc_cli models
-python -m deerflow.siwc_cli revoke
+sudo env DEER_FLOW_PROJECT_ROOT=/opt/deer-flow DEER_FLOW_HOME=/opt/deer-flow/backend/.deer-flow PYTHONPATH=/opt/deer-flow/backend/packages/harness /opt/deer-flow-siwc-cli-venv/bin/python -m deerflow.siwc_cli models
+sudo env DEER_FLOW_PROJECT_ROOT=/opt/deer-flow DEER_FLOW_HOME=/opt/deer-flow/backend/.deer-flow PYTHONPATH=/opt/deer-flow/backend/packages/harness /opt/deer-flow-siwc-cli-venv/bin/python -m deerflow.siwc_cli revoke
 ```
 
 Отзыв вызывает официальный OAuth revocation endpoint и удаляет локальный профиль. При `invalid_grant` повторите локальный вход с тем же выданным `client_id` и ожидаемым `subject`; не регистрируйте новое приложение без необходимости.
 
 ## Откат подготовленной интеграции
 
-Пока конфигурация модели не переключена на SIWC, рабочую модель не затрагивайте. Чтобы остановить подписочную интеграцию, выполните `revoke`, удалите только `siwc/credentials.json`, `siwc/host_id` и `siwc/credentials.lock` после подтверждения отзыва, затем восстановите сохранённые `config.yaml` и `extensions_config.json` из точных резервных копий. Откат MCP-настроек и skills делается независимо от SIWC. Не удаляйте runtime home целиком.
+Пока конфигурация модели не переключена на SIWC, рабочую модель не затрагивайте. Чтобы остановить подписочную интеграцию, выполните `revoke` и проверьте, что `siwc/credentials.json` удалён; затем отдельно удалите только `siwc/host_id` и `siwc/credentials.lock`, а root-only окружение — командой `sudo rm -rf /opt/deer-flow-siwc-cli-venv`. Если модель уже переключали, восстановите только сохранённую до SIWC копию `config.yaml`, предварительно сверив её с текущим файлом и сохранив посторонние изменения. `extensions_config.json` не восстанавливайте: SIWC не меняет MCP-конфигурацию. Откат MCP-настроек и skills выполняется независимо. Не удаляйте runtime home целиком.
 
 Сквозная готовность подтверждается только после личного consent владельца, импорта на VM, проверки квоты, model response и tool call. До этого статус — «адаптер и инструкция подготовлены», а не «подписочная модель работает».
