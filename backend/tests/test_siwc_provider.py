@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import base64
 import hashlib
+import io
 import os
 import stat
 import threading
@@ -28,6 +29,7 @@ from deerflow.siwc_auth import (
 )
 from deerflow.models.siwc_provider import SIWCChatModel, SiwcResponseError
 from deerflow.siwc_cli import (
+    _read_profile,
     build_authorization_request,
     complete_authorization,
     complete_import_profile,
@@ -521,3 +523,9 @@ def test_siwc_import_revalidates_signed_subject_and_scope():
             complete_import_profile({**profile, "subject": "other-subject"}, client=client)
 
     assert imported["subject"] == "owner-subject"
+
+
+def test_siwc_import_accepts_profile_from_stdin(monkeypatch):
+    monkeypatch.setattr("deerflow.siwc_cli.sys.stdin", io.StringIO('{"subject":"owner-subject"}'))
+
+    assert _read_profile("-") == {"subject": "owner-subject"}
