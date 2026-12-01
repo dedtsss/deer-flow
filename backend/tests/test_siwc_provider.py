@@ -10,6 +10,7 @@ import os
 import stat
 import threading
 import time
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs
 
@@ -87,6 +88,38 @@ def test_id_token_is_verified_against_published_jwks_and_nonce():
 
     assert claims["sub"] == "acct-test-subject"
     assert claims["email"] == "owner@example.test"
+
+
+@pytest.mark.parametrize(
+    ("audience", "authorized_party", "accepted"),
+    [
+        (["oaiapp_test-client", "another-client"], None, False),
+        (["oaiapp_test-client", "another-client"], "another-client", False),
+        (["oaiapp_test-client", "another-client"], "oaiapp_test-client", True),
+        ("oaiapp_test-client", "another-client", False),
+    ],
+)
+def test_id_token_enforces_authorized_party_for_client(audience, authorized_party, accepted):
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
+    public_jwk.update({"kid": "test-key", "use": "sig", "alg": "RS256"})
+    payload = {
+        "iss": "https://auth.openai.com",
+        "aud": audience,
+        "sub": "acct-test-subject",
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 600,
+    }
+    if authorized_party is not None:
+        payload["azp"] = authorized_party
+    token = jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": "test-key"})
+
+    if accepted:
+        claims = validate_id_token(token, {"keys": [public_jwk]}, client_id="oaiapp_test-client")
+        assert claims["azp"] == "oaiapp_test-client"
+    else:
+        with pytest.raises(SiwcAuthError, match="authorized party"):
+            validate_id_token(token, {"keys": [public_jwk]}, client_id="oaiapp_test-client")
 
 
 @pytest.mark.parametrize(
@@ -235,6 +268,44 @@ def test_revoke_uses_discovery_and_deletes_local_profile_only_after_success(tmp_
         "token_type_hint": ["refresh_token"],
         "client_id": ["oaiapp_test-client"],
     }
+    assert not store.path.exists()
+    client.close()
+
+
+def test_revoke_reads_profile_and_revokes_while_holding_refresh_lock(tmp_path, monkeypatch):
+    store = CredentialStore(tmp_path / "siwc" / "credentials.json")
+    store.save(_profile())
+    original_locked = store.locked
+    lock_held = threading.Event()
+
+    @contextmanager
+    def tracking_lock():
+        with original_locked():
+            lock_held.set()
+            try:
+                yield
+            finally:
+                lock_held.clear()
+
+    original_load = store.load
+
+    def load_while_locked():
+        assert lock_held.is_set(), "revoke must read the refresh token under the shared lock"
+        return original_load()
+
+    monkeypatch.setattr(store, "locked", tracking_lock)
+    monkeypatch.setattr(store, "load", load_while_locked)
+
+    def handle(request):
+        assert lock_held.is_set(), "revoke must keep the shared lock through the remote request"
+        if request.url == DISCOVERY_URL:
+            return httpx.Response(200, json={"revocation_endpoint": "https://auth.openai.com/api/accounts/oauth/revoke"})
+        return httpx.Response(200)
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+
+    store.revoke(client=client)
+
     assert not store.path.exists()
     client.close()
 

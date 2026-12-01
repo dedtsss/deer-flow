@@ -74,6 +74,14 @@ def validate_id_token(id_token: str, jwks: dict[str, Any], *, client_id: str, no
         )
     except jwt.InvalidTokenError as exc:
         raise SiwcAuthError("OpenAI ID token validation failed") from exc
+    audiences = claims.get("aud")
+    audience_count = len(audiences) if isinstance(audiences, list) else 1
+    authorized_party = claims.get("azp")
+    if (
+        (audience_count > 1 and authorized_party != client_id)
+        or (authorized_party is not None and authorized_party != client_id)
+    ):
+        raise SiwcAuthError("OpenAI ID token authorized party does not match the client")
     if not isinstance(claims.get("sub"), str) or not claims["sub"].strip():
         raise SiwcAuthError("OpenAI ID token has no subject")
     if nonce is not None and claims.get("nonce") != nonce:
@@ -235,27 +243,28 @@ class CredentialStore:
 
     def revoke(self, *, client: httpx.Client | None = None) -> None:
         """Revoke the renewable session through discovery, then delete local tokens."""
-        profile = self.load()
-        owned_client = client is None
-        client = client or httpx.Client(timeout=30.0, follow_redirects=False, trust_env=False)
-        try:
-            discovery = client.get(DISCOVERY_URL)
-            discovery.raise_for_status()
-            endpoint = discovery.json().get("revocation_endpoint")
-            parsed = urlparse(endpoint or "")
-            if parsed.scheme != "https" or parsed.hostname != "auth.openai.com":
-                raise SiwcAuthError("OpenAI discovery returned an untrusted revocation endpoint")
-            response = client.post(
-                endpoint,
-                data={"token": profile["refresh_token"], "token_type_hint": "refresh_token", "client_id": profile["client_id"]},
-            )
-            response.raise_for_status()
-            self.path.unlink(missing_ok=True)
-        except httpx.HTTPError as exc:
-            raise SiwcAuthError(f"OpenAI SIWC revocation failed ({exc.__class__.__name__})") from exc
-        finally:
-            if owned_client:
-                client.close()
+        with self.locked():
+            profile = self.load()
+            owned_client = client is None
+            client = client or httpx.Client(timeout=30.0, follow_redirects=False, trust_env=False)
+            try:
+                discovery = client.get(DISCOVERY_URL)
+                discovery.raise_for_status()
+                endpoint = discovery.json().get("revocation_endpoint")
+                parsed = urlparse(endpoint or "")
+                if parsed.scheme != "https" or parsed.hostname != "auth.openai.com":
+                    raise SiwcAuthError("OpenAI discovery returned an untrusted revocation endpoint")
+                response = client.post(
+                    endpoint,
+                    data={"token": profile["refresh_token"], "token_type_hint": "refresh_token", "client_id": profile["client_id"]},
+                )
+                response.raise_for_status()
+                self.path.unlink(missing_ok=True)
+            except httpx.HTTPError as exc:
+                raise SiwcAuthError(f"OpenAI SIWC revocation failed ({exc.__class__.__name__})") from exc
+            finally:
+                if owned_client:
+                    client.close()
 
     def _ensure_private_directory(self) -> None:
         parent = self.path.parent
