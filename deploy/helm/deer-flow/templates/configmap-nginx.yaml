@@ -18,7 +18,11 @@ data:
         keepalive_timeout 65;
         types_hash_max_size 2048;
 
-        access_log /dev/stdout;
+        map $uri $mcp_oauth_callback_loggable {
+            default 1;
+            /api/mcp/user-oauth/callback 0;
+        }
+        access_log /dev/stdout combined if=$mcp_oauth_callback_loggable;
         error_log /dev/stderr;
 
         # Preserve an upstream proxy's X-Forwarded-Proto so the Gateway sees the
