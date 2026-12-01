@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import base64
+import builtins
 import hashlib
 import io
 import os
@@ -154,6 +155,27 @@ def test_credential_store_is_owner_only_and_round_trips_profile(tmp_path):
     assert directory_mode == 0o700
     assert file_mode == 0o600
     assert store.load()["subject"] == "acct-test-subject"
+
+
+def test_credential_store_default_path_does_not_require_full_config_package(tmp_path, monkeypatch):
+    monkeypatch.delenv("DEER_FLOW_SIWC_CREDENTIAL_PATH", raising=False)
+    monkeypatch.delenv("DEER_FLOW_HOME", raising=False)
+    monkeypatch.setenv("DEER_FLOW_PROJECT_ROOT", str(tmp_path))
+    original_import = builtins.__import__
+
+    def reject_config_import(name, *args, **kwargs):
+        if name == "deerflow.config.runtime_paths":
+            raise ModuleNotFoundError("full DeerFlow config dependencies are unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", reject_config_import)
+    store = CredentialStore()
+
+    host_id = store.prepare_host_id()
+
+    assert store.path == tmp_path / ".deer-flow" / "siwc" / "credentials.json"
+    assert host_id.startswith("urn:uuid:")
+    assert store.host_id_path.read_text(encoding="utf-8").strip() == host_id
 
 
 def test_credential_store_refuses_a_profile_without_direct_use_scope(tmp_path):
