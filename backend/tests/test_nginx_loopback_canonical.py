@@ -141,3 +141,21 @@ def test_canonicalization_maps_match_across_configs() -> None:
         for path in NGINX_CONFIGS
     ]
     assert all(entries == per_config[0] for entries in per_config[1:])
+
+
+@pytest.mark.parametrize("config_path", NGINX_CONFIGS)
+def test_mcp_oauth_callback_query_is_excluded_from_access_logs(config_path: str) -> None:
+    content = read_config(config_path)
+    declaration = re.search(r"map\s+(\S+)\s+\$mcp_oauth_callback_loggable\s*\{", content)
+    assert declaration and declaration.group(1) == "$uri"
+    entries = _extract_map(content, "mcp_oauth_callback_loggable")
+
+    def should_log(request_target: str) -> bool:
+        # Nginx's $uri excludes arguments; the callback's one-time code and state
+        # must not enter the access log, while ordinary requests stay observable.
+        uri = request_target.partition("?")[0]
+        return _evaluate_map(entries, uri) != "0"
+
+    assert not should_log("/api/mcp/user-oauth/callback?code=redacted&state=redacted")
+    assert should_log("/api/mcp/config")
+    assert re.search(r"access_log\s+[^;]+\s+combined\s+if=\$mcp_oauth_callback_loggable\s*;", content)
